@@ -163,6 +163,20 @@ non-empty data directory.
 Same class of problem with MySQL, MongoDB and Elasticsearch. See
 [07 — Storage](07-storage.md#the-lostfound-trap).
 
+## `Permission denied` / "Error while creating file" in a volume
+
+A non-root image can't write to a fresh named volume. Apple container doesn't
+seed a new volume with the image's contents or ownership, so it starts empty
+and root-owned. Keycloak's H2, for example, fails with
+`Error while creating file "/opt/keycloak/data/h2"`.
+
+- Fix ownership once, running the service's own image as root:
+  `container run --rm --user 0 --entrypoint chown -v vol:/data <image> -R 1000:0 /data`
+- In Compose, use a one-shot init service with
+  `depends_on: condition: service_completed_successfully`.
+
+See [07 — Storage](07-storage.md#new-volumes-are-not-seeded-from-the-image).
+
 ## `EHOSTUNREACH` / "no route to host" between containers
 
 `vmnet` state degrades after a lot of network churn (many networks created and

@@ -99,6 +99,51 @@ Fixes, best first:
 
 [Example 04](../examples/04-postgres-volume/run.sh) shows all three in context.
 
+### New volumes are not seeded from the image
+
+On Docker, the first mount of an empty named volume copies in whatever the image
+has at that path, **including ownership**. Apple container doesn't. A new volume
+is an empty, root-owned ext4 filesystem holding only `/lost+found`:
+
+```bash
+container volume create probe
+container run --rm -v probe:/etc/apk alpine ls -la /etc/apk    # only lost+found
+container run --rm alpine ls -la /etc/apk                      # image content
+```
+
+Two things break:
+
+- **Images that run as a non-root user** can't write their data directory.
+  Keycloak (uid 1000) with a volume on `/opt/keycloak/data` dies with H2's
+  `Error while creating file "/opt/keycloak/data/h2"`. The same applies to any
+  image that `chown`s its data directory at build time and drops root.
+- **Images that ship defaults at the mount path** (config files, seed data) see
+  an empty directory instead.
+
+Fix ownership once with the service's own image running as root. In Compose, a
+one-shot init service keeps it portable, and it's a no-op on Docker:
+
+```yaml
+services:
+  data-init:
+    image: quay.io/keycloak/keycloak:26.6.4
+    user: "0"
+    entrypoint: ["chown", "-R", "1000:0", "/opt/keycloak/data"]
+    volumes: [keycloak-data:/opt/keycloak/data]
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.6.4
+    depends_on:
+      data-init:
+        condition: service_completed_successfully
+    volumes: [keycloak-data:/opt/keycloak/data]
+volumes:
+  keycloak-data:
+```
+
+Verified through socktainer with the standalone `docker-compose`. For seeded
+defaults, copy them in from the image the same way (`cp -a`), or mount the
+volume on a subdirectory the image doesn't populate.
+
 ### Anonymous volumes
 
 `-v /path` with no source creates one — named with a bare UUID and labelled

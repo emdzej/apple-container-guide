@@ -201,6 +201,12 @@ Before porting a Compose file, run the linter in this repo:
   ```
   socktainer strips it automatically for Postgres images; the `container` CLI
   does not.
+- **New named volumes are empty and root-owned.** Unlike Docker, nothing is
+  copied from the image on first mount, neither content nor ownership. A
+  non-root image (Keycloak uid 1000, and many others) can't write its data
+  directory. Chown once before first start, using the service's own image as
+  root. In Compose, add a one-shot init service
+  (`depends_on: condition: service_completed_successfully`).
 - **Anonymous volumes (`-v /path`) are NOT removed by `--rm`**, unlike Docker.
   Always name volumes explicitly so they can be found and cleaned up.
 - Put `node_modules`, build caches and package caches on named volumes, with the
