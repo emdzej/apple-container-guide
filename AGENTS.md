@@ -240,7 +240,18 @@ docker --context socktainer ps -aq --filter label=org.testcontainers=true \
 ```
 
 Also: raise startup timeouts (a kernel boots per container), and set container
-memory explicitly. Full detail: [docs/11-testcontainers.md](docs/11-testcontainers.md).
+memory explicitly.
+
+Java suites hit four more, each with a distinct error — don't retry, apply the fix:
+
+| Error | Fix |
+|---|---|
+| `Could not pull image: Image digest: sha256:...` | `container image pull <image>` first; force `PullPolicy.defaultPolicy()` if a library sets an age-based policy |
+| `Status 404: Rootfs not found for container` | pre-start file copies are unsupported — bind-mount a directory |
+| `UnknownHostException: host.testcontainers.internal` | no `--add-host`; reach the host at the `vmnet` gateway (`container network inspect default`), host server off loopback |
+| `OutOfMemoryError: Java heap space` in a JVM container | heap % tuned for Docker Desktop — raise `MaxRAMPercentage` and memory |
+
+Full detail: [docs/11-testcontainers.md](docs/11-testcontainers.md).
 
 ## 11. Consider a machine instead of a container
 

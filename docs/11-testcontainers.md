@@ -325,6 +325,155 @@ is present. Leave reuse off:
 testcontainers.reuse.enable=false
 ```
 
+Caveats 9–12 were found running a Keycloak extension suite (Java, JUnit 5) on
+Testcontainers 2.0.5 and testcontainers-keycloak 4.2.1, with socktainer 1.2.1.
+
+### 9. Image pulls through the Docker API fail
+
+`docker pull` through socktainer works, but **docker-java** — the client inside
+Testcontainers for Java — rejects the pull and the container never starts:
+
+```text
+ContainerFetchException: Can't get Docker image: RemoteDockerImage(imageName=...)
+  Caused by: DockerClientException: Could not pull image: Image digest: sha256:...
+```
+
+socktainer's pull progress stream ends without the final `Status: Downloaded
+newer image` / `Status: Image is up to date` line docker-java waits for, so a
+pull that actually succeeded is reported as a failure.
+
+Fix: pre-pull with the native CLI, which the default pull policy then finds:
+
+```bash
+container image pull quay.io/keycloak/keycloak:26.6
+```
+
+Watch for libraries that set a **time-based** pull policy.
+testcontainers-keycloak hardcodes `PullPolicy.ageBased(Duration.ofHours(24))`,
+so any image built more than a day ago is re-pulled on every run and fails even
+after pre-pulling. Override it:
+
+```java
+keycloak.withImagePullPolicy(PullPolicy.defaultPolicy()); // pull if missing
+```
+
+The same applies to sidecars Testcontainers pulls on its own, such as
+`testcontainers/sshd` behind host access (see caveat 11).
+
+### 10. Files can't be copied into a container before it starts
+
+Anything that copies files into a created-but-not-started container fails:
+
+```text
+NotFoundException: Status 404: {"message":"Rootfs not found for container: <id>"}
+  at ...CopyArchiveToContainerCmdImpl.exec
+  at org.testcontainers.containers.ContainerState.copyFileToContainer
+```
+
+That covers `withCopyFileToContainer`, `withCopyToContainer`, `MountableFile`,
+and wrappers built on them — for example testcontainers-keycloak's
+`withProviderClassesFrom` and `withRealmImportFile`. socktainer serves
+`PUT /containers/{id}/archive` only once the container's VM is running.
+
+Fix: bind-mount a **directory** instead.
+
+```java
+container.withFileSystemBind(Path.of("build/providers").toAbsolutePath().toString(),
+        "/opt/keycloak/providers", BindMode.READ_ONLY);
+```
+
+Mount a directory that holds exactly what the container should see. A directory
+bind replaces the whole target, and build output folders often hold more than
+you think: `build/libs` next to the runtime jar also has the `-sources.jar`,
+which carries the same resources. Keycloak then aborts at startup with Liquibase
+`Found 2 files with the path 'META-INF/...changelog.xml'`. Copy the one jar into
+a staging directory and mount that.
+
+### 11. `withAccessToHost` / `exposeHostPorts` can't resolve the host
+
+Testcontainers reaches services on the host (MockServer, GreenMail, a stub
+server in the test JVM) through `host.testcontainers.internal`, an `/etc/hosts`
+entry it injects with `--add-host`, tunnelled through an sshd sidecar. Apple
+container has no `--add-host`, so the name never resolves:
+
+```text
+java.net.UnknownHostException: host.testcontainers.internal: System error
+```
+
+You don't need the tunnel. Containers here reach the Mac **directly** at the
+`vmnet` gateway:
+
+```bash
+container network inspect default     # "ipv4Gateway": "192.168.64.1"
+```
+
+So on this platform:
+
+1. Point the container at the gateway address instead of
+   `host.testcontainers.internal`.
+2. Skip `withAccessToHost(true)` and `Testcontainers.exposeHostPorts(...)`.
+3. Make the host-side server listen on the gateway interface or `0.0.0.0` —
+   **not loopback**. MockServer binds all interfaces by default; GreenMail's
+   `ServerSetupTest` binds `127.0.0.1`, so use
+   `ServerSetupTest.SMTP.createCopy("192.168.64.1")`. Binding to the gateway
+   rather than `0.0.0.0` keeps the test server off your LAN.
+
+This needs no `sudo`, unlike the `--localhost` DNS domain in
+[06 — Networking](06-networking.md), and it doesn't touch iCloud Private Relay.
+
+### 12. JVM heap percentages tuned for Docker Desktop starve the JVM
+
+Caveat 1 has a JVM-specific trap. Some libraries size the heap as a
+**percentage** of container memory, with values chosen for Docker Desktop, where
+the JVM sees the whole shared VM. testcontainers-keycloak sets
+`-XX:InitialRAMPercentage=1 -XX:MaxRAMPercentage=5`: about 800 MB of a 16 GB
+Docker VM, but about **100 MB** of a 2 GiB Apple container VM. The server dies
+during startup:
+
+```text
+Terminating due to java.lang.OutOfMemoryError: Java heap space
+IllegalStateException: Wait strategy failed. Container is dead
+```
+
+Testcontainers removes the dead container, so its logs are gone. Reproduce with
+`container run` to see them. Fix: raise the percentage and the VM memory
+together:
+
+```java
+keycloak.withRamPercentage(25, 70)
+        .withCreateContainerCmdModifier(cmd -> cmd.getHostConfig()
+            .withMemory(2L * 1024 * 1024 * 1024));
+```
+
+Setting `JAVA_OPTS_KC_HEAP` with `withEnv` doesn't help: the library overwrites
+it in `configure()`.
+
+### Keeping one suite working on both runtimes
+
+Caveats 9–12 need code changes, so gate them on the runtime rather than forking
+the suite. A socktainer `DOCKER_HOST` is a reliable signal:
+
+```java
+static final boolean APPLE_CONTAINER =
+    Optional.ofNullable(System.getenv("DOCKER_HOST")).orElse("").contains("socktainer");
+```
+
+Put the workarounds in one subclass (for example `class TestKeycloakContainer
+extends KeycloakContainer`). Override `configure()`, `start()`,
+`withAccessToHost` and the copy helpers. Tests then change only their
+constructor call, and Docker Desktop keeps the stock behaviour. Pair it with an
+opt-in build switch:
+
+```groovy
+tasks.named("test") {
+    // ./gradlew test -PappleContainer
+    if (project.hasProperty("appleContainer")) {
+        environment "DOCKER_HOST", "unix://${System.getProperty("user.home")}/.socktainer/container.sock"
+        environment "TESTCONTAINERS_RYUK_DISABLED", "true"
+    }
+}
+```
+
 ## Cleaning up without Ryuk
 
 Add this to your test teardown, a `make` target, or a git hook — whatever you'll
@@ -401,6 +550,11 @@ not Testcontainers — start at [10 — Troubleshooting](10-troubleshooting.md).
 | Leftover containers after a crashed run | Ryuk disabled | run the reaper snippet above |
 | Assertion on `/.dockerenv` fails | not created here | detect containers differently |
 | Mysterious XPC errors | client/daemon version skew | `./scripts/doctor.sh` |
+| `Could not pull image: Image digest: sha256:...` | docker-java can't parse socktainer's pull stream (caveat 9) | `container image pull <image>`; use `PullPolicy.defaultPolicy()` |
+| Re-pull fails every run despite pre-pulling | library sets an age-based pull policy (caveat 9) | override with `withImagePullPolicy(PullPolicy.defaultPolicy())` |
+| `Status 404: Rootfs not found for container` | copy into a not-yet-started container (caveat 10) | bind-mount a staging directory instead |
+| `UnknownHostException: host.testcontainers.internal` | no `--add-host` (caveat 11) | use the `vmnet` gateway address; bind host servers off loopback |
+| JVM container dies at startup: `OutOfMemoryError: Java heap space` | heap % tuned for Docker Desktop (caveat 12) | raise `MaxRAMPercentage` and `--memory` |
 
 ## Should you use it here?
 
@@ -409,6 +563,7 @@ not Testcontainers — start at [10 — Troubleshooting](10-troubleshooting.md).
 | Postgres / MySQL / Redis / Kafka / LocalStack / Elasticsearch | **Yes.** Works, and you get Docker Desktop's idle RAM back. |
 | Many containers started in parallel | **Careful.** Memory is reserved per container; budget it or you'll swap. |
 | Depends on Ryuk semantics for cleanup | **Workable**, with your own teardown. |
+| Tests that copy files into containers, or call back to the host | **Yes, with changes** — see caveats 10 and 11. |
 | Docker-in-Docker, `--privileged` with devices, tight CPU limits | **No.** Keep Docker Desktop or Colima for this project. |
 
 You don't have to decide globally. `duse desktop` before a problematic suite,
