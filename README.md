@@ -121,6 +121,23 @@ structurally impossible, the `--memory` rule, and when to stop and switch
 runtime. Copy it into a project root or merge it into an existing `AGENTS.md` /
 `CLAUDE.md`.
 
+**[`skills/`](skills)** — the same operational knowledge as installable [Agent Skills](https://agentskills.io)
+(open format, works with Claude Code and other clients that support it). Four skills, each loaded only when the
+task matches:
+
+| Skill | Use it when |
+|---|---|
+| [`apple-container-runtime`](skills/apple-container-runtime/SKILL.md) | running, building or debugging containers on a Mac: detection, command translation, impossible flags, `--memory`, boot logs |
+| [`apple-container-compose-storage`](skills/apple-container-compose-storage/SKILL.md) | Compose files, volumes (`lost+found`, ownership), image moves |
+| [`apple-container-testcontainers`](skills/apple-container-testcontainers/SKILL.md) | Testcontainers suites through socktainer |
+| [`apple-container-machines`](skills/apple-container-machines/SKILL.md) | persistent Linux VMs instead of containers |
+
+```bash
+./scripts/install-skills.sh            # copies them into ~/.claude/skills
+./scripts/install-skills.sh --agents   # also ~/.agents/skills
+./scripts/install-skills.sh --check    # validate only
+```
+
 **Makefile** — `make help` for the short list: `make install doctor up apple desktop
 audit migrate clean smoke lint`.
 

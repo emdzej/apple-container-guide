@@ -81,6 +81,12 @@ smoke: ## run the end-to-end smoke test
 machine-demo: ## demo container machines (persistent Linux VMs), then clean up
 	./examples/08-machine/run.sh
 
+.PHONY: skills install-skills
+skills: ## validate the Agent Skills in skills/
+	python3 scripts/validate-skills.py skills
+install-skills: ## install the Agent Skills to ~/.claude/skills
+	./scripts/install-skills.sh
+
 .PHONY: lint
 lint: ## syntax-check every script in this repo
 	@fail=0; \

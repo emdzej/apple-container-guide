@@ -8,7 +8,8 @@ Copy this file into a project's root (or merge it into an existing `AGENTS.md` /
 `CLAUDE.md`) so an agent doesn't reach for `docker run --privileged` and burn a
 turn on an error it could have avoided.
 
-Human-facing detail is in [`docs/`](docs/); this file is the operational subset.
+Human-facing detail is in [`docs/`](docs/); this file is the operational subset. The same material is also
+packaged as installable Agent Skills in [`skills/`](skills/) (`./scripts/install-skills.sh`).
 
 ## 1. Detect the runtime before assuming one
 
